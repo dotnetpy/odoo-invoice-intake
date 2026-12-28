@@ -25,6 +25,26 @@ Portuguese invoices carry a QR code defined by the tax authority (AT) with most 
 
 The interface is in European Portuguese; code and documentation are in English.
 
+## Screenshots
+
+Taken from a local run with synthetic invoices, a fictitious supplier and test VAT numbers, and Odoo in dry-run mode.
+
+**Invoices waiting for review**, with the supplier and total read from each:
+
+![Invoices waiting for review](docs/images/library.png)
+
+**Review beside the original**, with the source and confidence of each field:
+
+![Review of an invoice whose totals do not match](docs/images/review.png)
+
+**Dashboard** of the period by status, review reason and reading layer:
+
+![Dashboard](docs/images/dashboard.png)
+
+**On a phone**, in the dark theme:
+
+<img src="docs/images/library-mobile.png" alt="Invoices waiting for review on a phone, dark theme" width="260">
+
 ## Architecture
 
 ```mermaid
