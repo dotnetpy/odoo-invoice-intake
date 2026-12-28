@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OdooInvoiceIntake.Core/OdooInvoiceIntake.Core.csproj" />
+    <Project Path="src/OdooInvoiceIntake.Functions/OdooInvoiceIntake.Functions.csproj" />
+    <Project Path="src/OdooInvoiceIntake.Web/OdooInvoiceIntake.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OdooInvoiceIntake.Tests/OdooInvoiceIntake.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="bunit" />
+    <PackageReference Include="CsCheck" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="CsCheck" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\OdooInvoiceIntake.Core\OdooInvoiceIntake.Core.csproj" />
+    <ProjectReference Include="..\..\src\OdooInvoiceIntake.Functions\OdooInvoiceIntake.Functions.csproj" />
+    <ProjectReference Include="..\..\src\OdooInvoiceIntake.Web\OdooInvoiceIntake.Web.csproj" />
+  </ItemGroup>
+</Project>

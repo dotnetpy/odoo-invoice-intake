@@ -1,0 +1,8 @@
+@using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+@inject NavigationManager Nav
+
+<p class="boot" role="status">Opening sign-in…</p>
+
+@code {
+    protected override void OnInitialized() => Nav.NavigateToLogin("authentication/login");
+}

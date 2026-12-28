@@ -1,0 +1,187 @@
+@page "/dashboard"
+@using System.Globalization
+@using OdooInvoiceIntake.Core.Extraction
+@using OdooInvoiceIntake.Core.Validation
+@implements IDisposable
+@inject LibraryApi Api
+@inject LibraryScript Script
+@inject NavigationManager Nav
+@inject TimeProvider Time
+
+<PageTitle>Dashboard · Odoo Invoice Intake</PageTitle>
+
+<div class="page dashboard">
+    <h1 class="page-title" tabindex="-1">Dashboard</h1>
+
+    <div class="period-bar" role="group" aria-label="Period">
+        @foreach (var preset in _presets)
+        {
+            <button type="button" class="period-option" aria-pressed="@(_period.Key == preset.Key ? "true" : "false")"
+                    @onclick="() => ChooseAsync(preset)">@preset.Label</button>
+        }
+        <button type="button" class="period-option" aria-pressed="@(_period.Key == Period.Custom ? "true" : "false")"
+                aria-expanded="@(_customOpen ? "true" : "false")" aria-controls="custom-period"
+                @onclick="() => _customOpen = !_customOpen">Custom</button>
+        <span class="period-actions">
+            <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.ArrowClockwise())" OnClick="LoadAsync" Title="Refresh">
+                <span class="command-label">Refresh</span>
+            </FluentButton>
+            <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.ArrowDownload())" OnClick="ExportAsync"
+                          Disabled="@(_report is null || _exporting)" Title="Export the period's invoices as CSV">
+                <span class="command-label">Export CSV</span>
+            </FluentButton>
+        </span>
+    </div>
+
+    @if (_customOpen)
+    {
+        <form id="custom-period" class="custom-period" @onsubmit="ApplyCustomAsync" @onsubmit:preventDefault="true">
+            <label>From <input type="date" class="text-input" @bind="_customFrom" /></label>
+            <label>To <input type="date" class="text-input" @bind="_customTo" /></label>
+            <FluentButton Appearance="ButtonAppearance.Primary" Type="ButtonType.Submit">Apply</FluentButton>
+            @if (_customError is not null)
+            {
+                <span class="field-error-text" role="alert">@_customError</span>
+            }
+        </form>
+    }
+
+    <p class="muted period-text">Invoices uploaded @ReportLinks.PeriodText(_period.From, _period.To), by current status. Each number opens the list of those invoices.</p>
+
+    @if (_problem is not null)
+    {
+        <div class="banner banner-error" role="alert">
+            <span>@_problem</span>
+            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="LoadAsync">Try again</FluentButton>
+        </div>
+    }
+
+    @if (_report is { } report)
+    {
+        @if (report.Truncated)
+        {
+            <div class="note note-warning">The period has more than @ReportFilter.MaxRecords.ToString(Texts.Culture) invoices; the numbers count only the most recent ones. Choose a shorter period.</div>
+        }
+
+        <ul class="tiles-stats" aria-label="Invoices in the period">
+            @foreach (var group in report.Groups)
+            {
+                <li class="stat @(group.Group == ReportGroup.Review && group.Count > 0 ? "stat-warning" : null)">
+                    <a href="@ReportLinks.Page(new ReportFilter(report.From, report.To, group.Group))">
+                        <span class="stat-value">@group.Count.ToString(Texts.Culture)</span>
+                        <span class="stat-label">@Texts.Group(group.Group)</span>
+                    </a>
+                </li>
+            }
+        </ul>
+
+        <div class="dashboard-grid">
+            <section class="panel" aria-labelledby="reasons-title">
+                <h2 id="reasons-title" class="section-title">Top review reasons</h2>
+                <p class="panel-note">Invoices needing review in the period; an invoice can have more than one reason.</p>
+                @if (report.Reasons.Length == 0)
+                {
+                    <p class="muted">No invoices need review in this period.</p>
+                }
+                else
+                {
+                    <ol class="bars">
+                        @foreach (var reason in report.Reasons)
+                        {
+                            var (text, next) = Texts.Reason(reason.Reason);
+                            <li>
+                                <a class="bar-row" href="@ReportLinks.Page(new ReportFilter(report.From, report.To, ReportGroup.Review, reason.Reason))"
+                                   title="@($"{text} {next}")">
+                                    <span class="bar-label">@Texts.ReasonLabel(reason.Reason)</span>
+                                    <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="@Width(reason.Count, report.Reasons[0].Count)"></span></span>
+                                    <span class="bar-value">@reason.Count.ToString(Texts.Culture)</span>
+                                </a>
+                            </li>
+                        }
+                    </ol>
+                }
+            </section>
+
+            <section class="panel" aria-labelledby="layers-title">
+                <h2 id="layers-title" class="section-title">Completed by</h2>
+                <p class="panel-note">The reading that completed each invoice's data in the period.</p>
+                @if (report.Layers.Length == 0)
+                {
+                    <p class="muted">No invoices were read in this period.</p>
+                }
+                else
+                {
+                    <ol class="bars">
+                        @foreach (var layer in report.Layers)
+                        {
+                            <li>
+                                <a class="bar-row" href="@ReportLinks.Page(new ReportFilter(report.From, report.To, ResolvedBy: layer.Source))">
+                                    <span class="bar-label">@Texts.Source(layer.Source)</span>
+                                    <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="@Width(layer.Count, report.Layers[0].Count)"></span></span>
+                                    <span class="bar-value">@layer.Count.ToString(Texts.Culture)</span>
+                                </a>
+                            </li>
+                        }
+                    </ol>
+                }
+            </section>
+
+            <section class="panel panel-wide" aria-labelledby="pending-title">
+                <h2 id="pending-title" class="section-title">Oldest pending</h2>
+                <p class="panel-note">From any period: needing review, queued or being read.</p>
+                @if (report.Oldest.Length == 0)
+                {
+                    <p class="muted">Nothing is pending.</p>
+                }
+                else
+                {
+                    <table class="data-table stacked">
+                        <thead>
+                            <tr><th scope="col">Invoice</th><th scope="col">Uploaded</th><th scope="col">Status</th><th scope="col">Next step</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in report.Oldest)
+                            {
+                                var invoice = item.Invoice;
+                                <tr>
+                                    <td><a href="@($"review/{Uri.EscapeDataString(invoice.Id)}")">@invoice.Name</a></td>
+                                    <td>@Texts.Time(invoice.UploadedAt)</td>
+                                    <td><StatusBadge Status="invoice.Status" /></td>
+                                    <td>@NextStep(item)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </section>
+
+            <section class="panel panel-wide" aria-labelledby="quotas-title">
+                <h2 id="quotas-title" class="section-title">Free-tier usage</h2>
+                <p class="panel-note">Calls made by Odoo Invoice Intake. Gemini's day follows Pacific time, the others UTC; months are in UTC. Limits come from the configuration and appear only when set.</p>
+                <table class="data-table">
+                    <thead>
+                        <tr><th scope="col">Service</th><th scope="col">Today</th><th scope="col">This month</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var quota in report.Quotas)
+                        {
+                            <tr>
+                                <th scope="row">@Texts.Source(quota.Source)</th>
+                                <td>@Usage(quota.Today, quota.PerDay)</td>
+                                <td>@Usage(quota.Month, quota.PerMonth)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (report.Quotas.All(q => q.PerDay is null && q.PerMonth is null))
+                {
+                    <p class="panel-note">No limits configured. To compare against them, the administrator sets Quotas:Gemini:PerDay, Quotas:Groq:PerDay and Quotas:DocumentIntelligence:PerMonth to the values shown in each service's console.</p>
+                }
+            </section>
+        </div>
+    }
+    else if (_problem is null)
+    {
+        <p role="status"><FluentSpinner Size="SpinnerSize.Small" aria-hidden="true" /> Loading…</p>
+    }
+</div>

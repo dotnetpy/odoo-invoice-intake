@@ -1,0 +1,282 @@
+@page "/review/{Id}"
+@using OdooInvoiceIntake.Core.Extraction
+@using OdooInvoiceIntake.Core.Validation
+@implements IDisposable
+
+<PageTitle>Review · @(_detail?.Summary.Name ?? "Invoice") · Odoo Invoice Intake</PageTitle>
+
+<div class="review @(_tab == Tab.Document ? "show-document" : "show-form")">
+    <header class="review-head">
+        <a class="back-link" href="needs-review">
+            <FluentIcon Value="@(new Icons.Regular.Size16.ArrowLeft())" aria-hidden="true" /> Needs review
+        </a>
+        <h1 class="page-title" tabindex="-1">@(_detail?.Summary.Name ?? "Invoice")</h1>
+        @if (_detail is { } head)
+        {
+            <StatusBadge Status="head.Summary.Status" />
+        }
+        <span class="review-nav">
+            @if (_position is { } position)
+            {
+                <span class="muted">@position</span>
+            }
+            <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.ChevronLeft())" Disabled="@(_previous is null)"
+                          OnClick="@(() => Go(_previous))" Title="Previous invoice to review" aria-label="Previous invoice to review" />
+            <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.ChevronRight())" Disabled="@(_next is null)"
+                          OnClick="@(() => Go(_next))" Title="Next invoice to review" aria-label="Next invoice to review" />
+        </span>
+    </header>
+
+    <div class="review-tabs" role="tablist" aria-label="View">
+        <button type="button" role="tab" id="tab-document" aria-selected="@(_tab == Tab.Document ? "true" : "false")" aria-controls="document-panel"
+                class="review-tab" @onclick="() => _tab = Tab.Document">Document</button>
+        <button type="button" role="tab" id="tab-data" aria-selected="@(_tab == Tab.Form ? "true" : "false")" aria-controls="data-panel"
+                class="review-tab" @onclick="() => _tab = Tab.Form">Data</button>
+    </div>
+
+    @if (_problem is not null)
+    {
+        <div class="banner banner-error review-banner" role="alert">
+            <span>@_problem</span>
+            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="LoadAsync">Try again</FluentButton>
+        </div>
+    }
+
+    @if (_detail is null)
+    {
+        @if (_missing)
+        {
+            <div class="empty">
+                <FluentIcon Value="@(new Icons.Regular.Size48.DocumentDismiss())" aria-hidden="true" />
+                <p>This invoice no longer exists. Go back to <a href="needs-review">Needs review</a>.</p>
+            </div>
+        }
+        else if (_problem is null)
+        {
+            <p class="page" role="status"><FluentSpinner Size="SpinnerSize.Small" aria-hidden="true" /> Loading…</p>
+        }
+    }
+    else
+    {
+        var summary = _detail.Summary;
+        <section class="review-document" id="document-panel" role="tabpanel" aria-labelledby="tab-document">
+            @if (!summary.HasOriginal)
+            {
+                <div class="empty"><p>The original was not kept (a duplicate refused at upload).</p></div>
+            }
+            else if (summary.MediaType == "application/pdf")
+            {
+                @if (_documentUrl is { } pdfUrl)
+                {
+                    <iframe class="document-frame" src="@pdfUrl" title="Original document: @summary.Name"></iframe>
+                }
+                else
+                {
+                    <p class="page" role="status"><FluentSpinner Size="SpinnerSize.Small" aria-hidden="true" /> Opening the document…</p>
+                }
+            }
+            else
+            {
+                <div class="document-image">
+                    @if (_documentUrl is { } imageUrl)
+                    {
+                        <img src="@imageUrl" alt="Original document: @summary.Name" />
+                    }
+                </div>
+            }
+            @if (summary.HasOriginal)
+            {
+                <p class="links document-links">
+                    <button type="button" class="link-button" @onclick="() => Files.OpenAsync(summary)">Open in a new window</button>
+                    <button type="button" class="link-button" @onclick="() => Files.SaveAsync(summary)">Download</button>
+                </p>
+            }
+        </section>
+
+        <section class="review-form" id="data-panel" role="tabpanel" aria-labelledby="tab-data">
+            <div class="sr-only" role="status" aria-live="polite">@_announcement</div>
+
+            @if (_sent)
+            {
+                <div class="note note-success" role="status">
+                    Corrections saved. The invoice is back in the queue and is validated again against the Odoo taxes before the draft is prepared.
+                    @if (_next is not null)
+                    {
+                        <span> <a href="@($"review/{Uri.EscapeDataString(_next)}")">Review the next one</a></span>
+                    }
+                </div>
+            }
+            else if (!_detail.CanCorrect)
+            {
+                <div class="note">@ReadOnlyNote(summary)</div>
+            }
+            else if (summary.Status == InvoiceStatus.Duplicate)
+            {
+                <div class="note note-warning">
+                    Marked as a duplicate@(summary.DuplicateOf is { } original ? " of another invoice in the library" : " of an invoice already in Odoo").
+                    If it is a different invoice, correct the number or the date and send.
+                    @if (summary.DuplicateOf is { } other)
+                    {
+                        <a href="@($"review/{Uri.EscapeDataString(other)}")">See the other invoice</a>
+                    }
+                </div>
+            }
+
+            @if (Issues.Length > 0)
+            {
+                <section aria-labelledby="reasons-title">
+                    <h2 id="reasons-title" class="section-title">@(_checked ? "Still to resolve" : "Why it needs review")</h2>
+                    <ul class="reasons">
+                        @foreach (var reason in Issues.Select(i => i.Reason).Distinct())
+                        {
+                            var (text, next) = Texts.Reason(reason);
+                            <li><strong>@text</strong> <span>@next</span></li>
+                        }
+                    </ul>
+                </section>
+            }
+            else if (_checked && _fieldErrors.Count == 0 && !_sent)
+            {
+                <div class="note note-success" role="status">The values meet the rules. You can save and send.</div>
+            }
+
+            <form class="correction" @onsubmit="SubmitAsync" @onsubmit:preventDefault="true" novalidate>
+                <fieldset disabled="@(!_detail.CanCorrect || _busy)">
+                    <legend class="section-title">Invoice data</legend>
+                    @foreach (var field in EditableFields)
+                    {
+                        var id = $"field-{field}";
+                        var source = Source(field);
+                        var error = _fieldErrors.GetValueOrDefault(field);
+                        var conflict = _detail.Conflicts.Contains(field) && !Changed(field);
+                        <div class="form-row @(conflict ? "conflict" : null)">
+                            <label for="@id">@Texts.Field(field)</label>
+                            @if (field == InvoiceField.SupplyType)
+                            {
+                                <select id="@id" class="text-input" value="@Value(field)" @onchange="e => Set(field, e.Value)"
+                                        aria-invalid="@(error is null ? "false" : "true")" aria-describedby="@($"{id}-info")">
+                                    <option value="">Not stated</option>
+                                    <option value="@nameof(SupplyType.Goods)">@Texts.Supply(SupplyType.Goods)</option>
+                                    <option value="@nameof(SupplyType.Services)">@Texts.Supply(SupplyType.Services)</option>
+                                </select>
+                            }
+                            else
+                            {
+                                <input id="@id" class="text-input" type="@InputType(field)" inputmode="@InputMode(field)" value="@Value(field)"
+                                       @onchange="e => Set(field, e.Value)" maxlength="@(field == InvoiceField.Currency ? 3 : 200)"
+                                       aria-invalid="@(error is null ? "false" : "true")" aria-describedby="@($"{id}-info")" autocomplete="off" />
+                            }
+                            <p class="field-info" id="@($"{id}-info")">
+                                @if (error is not null)
+                                {
+                                    <span class="field-error-text">@Texts.FieldError(error)</span>
+                                }
+                                else if (Changed(field))
+                                {
+                                    <span class="source source-manual">Changed, not saved</span>
+                                }
+                                else if (conflict)
+                                {
+                                    <span class="source conflict-text">The readings disagree: check the document</span>
+                                }
+                                else if (source is not null)
+                                {
+                                    <span class="source">@source</span>
+                                }
+                                else
+                                {
+                                    <span class="source">Not read</span>
+                                }
+                            </p>
+                        </div>
+                    }
+
+                    <div class="vat-lines" role="group" aria-labelledby="vat-title" aria-describedby="vat-info">
+                        <h3 id="vat-title" class="subsection-title">@Texts.Field(InvoiceField.VatLines)</h3>
+                        <table class="vat-table">
+                            <thead>
+                                <tr><th scope="col">Net</th><th scope="col">VAT</th><th scope="col">Rate (%)</th><th scope="col"><span class="sr-only">Actions</span></th></tr>
+                            </thead>
+                            <tbody>
+                                @for (var i = 0; i < _lines.Count; i++)
+                                {
+                                    var index = i;
+                                    var line = _lines[index];
+                                    <tr>
+                                        <td><input class="text-input" inputmode="decimal" value="@line.Base" aria-label="@($"Net amount, line {index + 1}")" @onchange="e => SetLine(index, 0, e.Value)" /></td>
+                                        <td><input class="text-input" inputmode="decimal" value="@line.Vat" aria-label="@($"VAT, line {index + 1}")" @onchange="e => SetLine(index, 1, e.Value)" /></td>
+                                        <td><input class="text-input" inputmode="decimal" value="@line.Rate" aria-label="@($"Rate, line {index + 1}")" @onchange="e => SetLine(index, 2, e.Value)" /></td>
+                                        <td>
+                                            <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.Delete())" OnClick="() => RemoveLine(index)"
+                                                          Title="@($"Remove line {index + 1}")" aria-label="@($"Remove line {index + 1}")" Disabled="@(!_detail.CanCorrect)" />
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                        <p class="field-info" id="vat-info">
+                            @if (_fieldErrors.GetValueOrDefault(InvoiceField.VatLines) is { } lineError)
+                            {
+                                <span class="field-error-text">@Texts.FieldError(lineError)</span>
+                            }
+                            else if (LinesChanged)
+                            {
+                                <span class="source source-manual">Changed, not saved</span>
+                            }
+                            else if (Source(InvoiceField.VatLines) is { } lineSource)
+                            {
+                                <span class="source">@lineSource</span>
+                            }
+                        </p>
+                        <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.Add())" OnClick="AddLine" Disabled="@(!_detail.CanCorrect)">
+                            Add line
+                        </FluentButton>
+                    </div>
+                </fieldset>
+
+                @if (_detail.CanCorrect)
+                {
+                    <div class="form-actions">
+                        <FluentButton Appearance="ButtonAppearance.Outline" OnClick="CheckAsync" Disabled="_busy">Check</FluentButton>
+                        <FluentButton Appearance="ButtonAppearance.Primary" Type="ButtonType.Submit" Disabled="_busy">Save and send</FluentButton>
+                        @if (_busy)
+                        {
+                            <FluentSpinner Size="SpinnerSize.ExtraSmall" aria-label="Sending" />
+                        }
+                    </div>
+                    <p class="hint-text">Check only tests the rules. Save and send stores the corrections and processes the invoice again; the draft is prepared after the same checks as any other invoice.</p>
+                }
+            </form>
+
+            @if (_detail.Corrections.Length > 0)
+            {
+                <section aria-labelledby="corrections-title">
+                    <h2 id="corrections-title" class="section-title">Corrections</h2>
+                    <ol class="history">
+                        @foreach (var correction in _detail.Corrections.Reverse())
+                        {
+                            <li>
+                                <strong>@Texts.Field(correction.Field)</strong>:
+                                @(correction.Before is { } before ? Shown(correction.Field, before) : "empty") → @Shown(correction.Field, correction.After)
+                                <span class="muted">· @(correction.By ?? "user without a session") · <time>@Texts.Time(correction.At)</time></span>
+                            </li>
+                        }
+                    </ol>
+                </section>
+            }
+
+            @if (_detail.Attempts.Length > 0)
+            {
+                <section aria-labelledby="readings-title">
+                    <h2 id="readings-title" class="section-title">Readings</h2>
+                    <ul class="plain">
+                        @foreach (var attempt in _detail.Attempts)
+                        {
+                            <li>@Texts.Source(attempt.Source): @Texts.Attempt(attempt)</li>
+                        }
+                    </ul>
+                </section>
+            }
+        </section>
+    }
+</div>

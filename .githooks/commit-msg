@@ -1,0 +1,12 @@
+#!/bin/sh
+# Rejects a commit message that contains a blocked term (see terms.sh).
+set -eu
+. "$(dirname "$0")/terms.sh"
+
+patterns=$(mktemp)
+trap 'rm -f "$patterns"' EXIT
+blocked_terms "$patterns"
+if [ -s "$patterns" ] && grep -v '^#' "$1" | grep -q -i -F -f "$patterns"; then
+    echo "The commit message contains a blocked term; remove it." >&2
+    exit 1
+fi

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Blocks a commit when a tracked file contains a blocked term (see terms.sh), and runs gitleaks
+# on the staged changes when it is installed. Matching is case-insensitive.
+# Enable once per clone: git config core.hooksPath .githooks
+set -eu
+. "$(dirname "$0")/terms.sh"
+
+patterns=$(mktemp)
+trap 'rm -f "$patterns"' EXIT
+blocked_terms "$patterns"
+if [ -s "$patterns" ]; then
+    # Lists file names only, so the terms themselves are never printed.
+    if files=$(git grep --cached -l -i -F -f "$patterns"); then
+        echo "Blocked terms found in:" >&2
+        echo "$files" >&2
+        exit 1
+    fi
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks git --pre-commit --staged --redact --no-banner
+fi

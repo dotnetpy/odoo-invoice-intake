@@ -1,0 +1,32 @@
+@page "/authentication/{action}"
+@using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+@attribute [AllowAnonymous]
+@layout EmptyLayout
+
+<PageTitle>Sign-in · Odoo Invoice Intake</PageTitle>
+
+<div class="page auth-page">
+    <RemoteAuthenticatorView Action="@Action">
+        <LoggingIn><p role="status">Opening sign-in…</p></LoggingIn>
+        <CompletingLoggingIn><p role="status">Completing sign-in…</p></CompletingLoggingIn>
+        <LogInFailed Context="message">
+            <h1 class="page-title">Sign-in failed</h1>
+            <p role="alert">Try again. If it happens again, ask the administrator to check your account.</p>
+            <p><a href="authentication/login">Sign in</a></p>
+        </LogInFailed>
+        <LogOut><p role="status">Signing out…</p></LogOut>
+        <LogOutSucceeded>
+            <h1 class="page-title">Signed out</h1>
+            <p><a href="authentication/login">Sign in again</a></p>
+        </LogOutSucceeded>
+        <LogOutFailed>
+            <h1 class="page-title">Sign-out failed</h1>
+            <p role="alert">Close the browser to end the session.</p>
+        </LogOutFailed>
+    </RemoteAuthenticatorView>
+</div>
+
+@code {
+    [Parameter]
+    public string? Action { get; set; }
+}

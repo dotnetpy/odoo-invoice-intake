@@ -1,0 +1,95 @@
+@inject LibraryScript Script
+
+<div class="menu-backdrop" @onclick="OnClose" @oncontextmenu="OnClose" @oncontextmenu:preventDefault></div>
+<div class="popup-menu" role="menu" aria-label="@Label" data-keys="grid" style="@Position" @onkeydown="KeyDown">
+    @for (var i = 0; i < Entries.Count; i++)
+    {
+        var entry = Entries[i];
+        var index = i;
+        <button type="button" class="menu-item @(entry.Danger ? "danger" : null)" id="@($"{_menuId}-{i}")"
+                role="@(entry.Checked is null ? "menuitem" : "menuitemradio")"
+                aria-checked="@(entry.Checked is { } c ? (c ? "true" : "false") : null)"
+                tabindex="@(i == _focused ? 0 : -1)" @onclick="() => RunAsync(entry)" @onfocus="() => _focused = index">
+            @if (entry.Checked is true)
+            {
+                <FluentIcon Value="@(new Icons.Regular.Size16.Checkmark())" aria-hidden="true" />
+            }
+            else
+            {
+                <FluentIcon Value="@entry.Icon" aria-hidden="true" />
+            }
+            <span>@entry.Label</span>
+        </button>
+    }
+</div>
+
+@code {
+    private readonly string _menuId = $"menu-{Guid.NewGuid():N}";
+    private int _focused;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<MenuEntry> Entries { get; set; } = [];
+
+    [Parameter]
+    public string Label { get; set; } = "Actions";
+
+    /// <summary>Where the menu opens, in page pixels.</summary>
+    [Parameter]
+    public double X { get; set; }
+
+    [Parameter]
+    public double Y { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    private string Position => FormattableString.Invariant($"left:{X:0}px;top:{Y:0}px");
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await FocusAsync(0);
+        }
+    }
+
+    private async Task RunAsync(MenuEntry entry)
+    {
+        await OnClose.InvokeAsync();
+        await entry.Run();
+    }
+
+    private async Task KeyDown(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                await FocusAsync((_focused + 1) % Entries.Count);
+                break;
+            case "ArrowUp":
+                await FocusAsync((_focused - 1 + Entries.Count) % Entries.Count);
+                break;
+            case "Home":
+                await FocusAsync(0);
+                break;
+            case "End":
+                await FocusAsync(Entries.Count - 1);
+                break;
+            case "Escape":
+            case "Tab":
+                await OnClose.InvokeAsync();
+                break;
+        }
+    }
+
+    private async Task FocusAsync(int index)
+    {
+        if (Entries.Count == 0)
+        {
+            return;
+        }
+
+        _focused = index;
+        await Script.FocusAsync($"#{_menuId}-{index}");
+    }
+}
