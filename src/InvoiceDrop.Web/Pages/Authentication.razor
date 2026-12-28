@@ -1,0 +1,32 @@
+@page "/authentication/{action}"
+@using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+@attribute [AllowAnonymous]
+@layout EmptyLayout
+
+<PageTitle>Sessão · InvoiceDrop</PageTitle>
+
+<div class="page auth-page">
+    <RemoteAuthenticatorView Action="@Action">
+        <LoggingIn><p role="status">A abrir o início de sessão…</p></LoggingIn>
+        <CompletingLoggingIn><p role="status">A concluir o início de sessão…</p></CompletingLoggingIn>
+        <LogInFailed Context="message">
+            <h1 class="page-title">Não foi possível iniciar sessão</h1>
+            <p role="alert">Tente de novo. Se repetir, peça ao administrador para confirmar a sua conta.</p>
+            <p><a href="authentication/login">Iniciar sessão</a></p>
+        </LogInFailed>
+        <LogOut><p role="status">A terminar a sessão…</p></LogOut>
+        <LogOutSucceeded>
+            <h1 class="page-title">Sessão terminada</h1>
+            <p><a href="authentication/login">Iniciar sessão de novo</a></p>
+        </LogOutSucceeded>
+        <LogOutFailed>
+            <h1 class="page-title">Não foi possível terminar a sessão</h1>
+            <p role="alert">Feche o navegador para terminar a sessão.</p>
+        </LogOutFailed>
+    </RemoteAuthenticatorView>
+</div>
+
+@code {
+    [Parameter]
+    public string? Action { get; set; }
+}

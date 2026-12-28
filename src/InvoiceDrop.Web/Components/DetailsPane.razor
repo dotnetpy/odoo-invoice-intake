@@ -1,0 +1,232 @@
+@using InvoiceDrop.Core.Extraction
+@inject OriginalFiles Files
+
+<aside class="details" aria-labelledby="detalhes-titulo">
+    <header class="details-head">
+        <h2 id="detalhes-titulo">@Heading</h2>
+        <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true" IconStart="@(new Icons.Regular.Size20.Dismiss())"
+                      Title="Fechar detalhes" OnClick="OnClose" />
+    </header>
+
+    <div class="details-body">
+        @if (Folder is not null)
+        {
+            <p class="details-kind"><FluentIcon Value="@(new Icons.Regular.Size20.Folder())" aria-hidden="true" /> Pasta</p>
+        }
+        else if (Summary is null)
+        {
+            <p class="muted">@(SelectedCount > 1 ? $"{SelectedCount} itens selecionados." : "Selecione uma fatura para ver os detalhes.")</p>
+        }
+        else
+        {
+            var s = Summary;
+            <p><StatusBadge Status="s.Status" /></p>
+
+            @if (s.Status == InvoiceStatus.Posted)
+            {
+                <div class="note note-success">
+                    Rascunho criado no Odoo@(s.OdooBillId is { } bill ? $" (n.º interno {bill})" : "").
+                    O lançamento definitivo é feito no Odoo.
+                </div>
+            }
+            else if (s.Status == InvoiceStatus.Duplicate)
+            {
+                <div class="note note-warning">
+                    Esta fatura já existe na biblioteca ou no Odoo, por isso não foi lançada outra vez.
+                    Se não for a mesma fatura, abra Rever e corrija o número ou a data.
+                </div>
+            }
+            else if (s.InProgress)
+            {
+                <div class="note">
+                    @(s.Status == InvoiceStatus.Processing ? "A ler a fatura…" : "Na fila para leitura.")
+                    @if (Detail?.NextAttemptAt is { } next)
+                    {
+                        <span> Um serviço de leitura pediu para esperar; nova tentativa às @Texts.Time(next).</span>
+                    }
+                </div>
+            }
+            else if (s.Status == InvoiceStatus.Discarded)
+            {
+                <div class="note">Está na Reciclagem. Descartar não altera o Odoo.</div>
+            }
+
+            @if (s.CanReview)
+            {
+                <p><a class="review-link" href="@($"rever/{Uri.EscapeDataString(s.Id)}")">Rever e corrigir</a></p>
+            }
+
+            @if (s.Reasons.Length > 0)
+            {
+                <section>
+                    <h3>Porque precisa de revisão</h3>
+                    <ul class="reasons">
+                        @foreach (var reason in s.Reasons)
+                        {
+                            var (text, next) = Texts.Reason(reason);
+                            <li><strong>@text</strong> <span>@next</span></li>
+                        }
+                    </ul>
+                </section>
+            }
+
+            @if (Detail?.Plan is { } plan)
+            {
+                <section>
+                    <h3>@(s.Status == InvoiceStatus.Posted ? "Rascunho no Odoo" : "Rascunho que seria criado no Odoo")</h3>
+                    <dl class="facts">
+                        <dt>Fornecedor</dt>
+                        <dd>@(plan.SupplierName ?? (plan.PartnerId is null ? "Sem nome" : "Já existe no Odoo")) · @plan.SupplierVatId@(plan.PartnerId is null ? " · novo no Odoo" : "")</dd>
+                        <dt>Referência</dt>
+                        <dd>@plan.Reference</dd>
+                        <dt>Data</dt>
+                        <dd>@Texts.Date(plan.InvoiceDate)</dd>
+                        @foreach (var line in plan.Lines)
+                        {
+                            <dt>@line.Description</dt>
+                            <dd>@Texts.Money(line.Amount)</dd>
+                        }
+                    </dl>
+                </section>
+            }
+
+            @if (Detail is { } detail)
+            {
+                <section>
+                    <h3>Dados lidos</h3>
+                    @if (detail.Fields.Any(f => f.Value is not null))
+                    {
+                        <dl class="facts">
+                            @foreach (var field in detail.Fields.Where(f => f.Value is not null))
+                            {
+                                var conflict = detail.Conflicts.Contains(field.Field);
+                                <dt>@Texts.Field(field.Field)</dt>
+                                <dd class="@(conflict ? "conflict" : null)">
+                                    <span>@Display(field)</span>
+                                    @if (field.Source is { } source)
+                                    {
+                                        <span class="source">@Texts.Source(source)@(field.Confidence is { } c ? $" · {c:P0}" : "")</span>
+                                    }
+                                    @if (conflict)
+                                    {
+                                        <span class="source">As leituras não coincidem</span>
+                                    }
+                                </dd>
+                            }
+                        </dl>
+                    }
+                    else
+                    {
+                        <p class="muted">Ainda não há dados lidos.</p>
+                    }
+                </section>
+
+                @if (detail.Corrections.Length > 0)
+                {
+                    <section>
+                        <h3>Correções</h3>
+                        <ul class="plain">
+                            @foreach (var correction in detail.Corrections.Reverse())
+                            {
+                                <li>@Texts.Field(correction.Field) · @(correction.By ?? "utilizador sem sessão") · @Texts.Time(correction.At)</li>
+                            }
+                        </ul>
+                    </section>
+                }
+
+                @if (detail.Attempts.Length > 0)
+                {
+                    <section>
+                        <h3>Leituras</h3>
+                        <ul class="plain">
+                            @foreach (var attempt in detail.Attempts)
+                            {
+                                <li>@Texts.Source(attempt.Source): @Texts.Attempt(attempt)</li>
+                            }
+                        </ul>
+                        @if (detail.ResolvedBy is { } resolved)
+                        {
+                            <p class="source">Resolvida por: @Texts.Source(resolved)</p>
+                        }
+                    </section>
+                }
+            }
+            else if (Loading)
+            {
+                <p class="muted" role="status"><FluentSpinner Size="SpinnerSize.ExtraSmall" aria-hidden="true" /> A carregar detalhes…</p>
+            }
+
+            <section>
+                <h3>Ficheiro</h3>
+                <dl class="facts">
+                    <dt>Tipo</dt>
+                    <dd>@MediaName(s.MediaType), @Texts.Size(s.Size)</dd>
+                    <dt>Enviado</dt>
+                    <dd>@Texts.Time(s.UploadedAt)@(s.UploadedBy is { } by ? $" por {by}" : "")</dd>
+                    <dt>Modificado</dt>
+                    <dd>@Texts.Time(s.UpdatedAt)</dd>
+                </dl>
+                @if (s.HasOriginal)
+                {
+                    <p class="links">
+                        <button type="button" class="link-button" @onclick="() => Files.OpenAsync(s)">Abrir original</button>
+                        <button type="button" class="link-button" @onclick="() => Files.SaveAsync(s)">Transferir</button>
+                    </p>
+                }
+            </section>
+
+            @if (Detail is { History.Length: > 0 } withHistory)
+            {
+                <section>
+                    <h3>Histórico</h3>
+                    <ol class="history">
+                        @foreach (var change in withHistory.History.Reverse())
+                        {
+                            <li><span>@Texts.Status(change.Status)</span> <time>@Texts.Time(change.At)</time></li>
+                        }
+                    </ol>
+                </section>
+            }
+        }
+    </div>
+</aside>
+
+@code {
+    [Parameter]
+    public InvoiceSummary? Summary { get; set; }
+
+    [Parameter]
+    public InvoiceDetail? Detail { get; set; }
+
+    [Parameter]
+    public FolderInfo? Folder { get; set; }
+
+    [Parameter]
+    public int SelectedCount { get; set; }
+
+    [Parameter]
+    public bool Loading { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    private string Heading => Folder?.Name ?? Summary?.Name ?? "Detalhes";
+
+    private static string MediaName(string mediaType) => mediaType switch
+    {
+        "application/pdf" => "PDF",
+        "image/jpeg" => "JPEG",
+        "image/png" => "PNG",
+        "image/webp" => "WebP",
+        _ => mediaType,
+    };
+
+    private static string? Display(FieldValue field) => field.Field switch
+    {
+        InvoiceField.Total or InvoiceField.TotalVat when decimal.TryParse(field.Value, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var money) => Texts.Money(money),
+        InvoiceField.IssueDate when DateOnly.TryParse(field.Value, System.Globalization.CultureInfo.InvariantCulture, out var date) => Texts.Date(date),
+        InvoiceField.VatLines => Texts.DecimalCommas(field.Value),
+        InvoiceField.SupplyType => field.Value == nameof(SupplyType.Goods) ? "Bens" : field.Value == nameof(SupplyType.Services) ? "Serviços" : field.Value,
+        _ => field.Value,
+    };
+}

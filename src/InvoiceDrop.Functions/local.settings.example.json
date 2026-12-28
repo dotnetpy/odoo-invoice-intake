@@ -1,0 +1,15 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+    "Cosmos__Endpoint": "http://localhost:8081/",
+    "Cosmos__Database": "invoicedrop-local",
+    "Cosmos__CreateIfMissing": "true",
+    "Auth__Mode": "Development"
+  },
+  "Host": {
+    "CORS": "http://localhost:5080",
+    "CORSCredentials": false
+  }
+}

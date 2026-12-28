@@ -1,0 +1,244 @@
+@inherits LayoutComponentBase
+@implements IAsyncDisposable
+@inject LibraryState State
+@inject LibraryScript Script
+@inject UploadManager Uploads
+@inject IThemeService Theme
+@inject NavigationManager Nav
+@inject SiteAuthSettings Auth
+@using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+
+<div class="shell @(_navOpen ? "nav-open" : null)">
+    <a class="skip-link" href="#conteudo">Saltar para o conteúdo</a>
+
+    <header class="topbar">
+        <FluentButton Class="nav-toggle" Appearance="ButtonAppearance.Transparent" IconOnly="true"
+                      IconStart="@(new Icons.Regular.Size24.Navigation())" Title="Menu"
+                      aria-expanded="@(_navOpen ? "true" : "false")" aria-controls="menu-lateral" OnClick="ToggleNav" />
+        <a class="app-name" href="">InvoiceDrop</a>
+        <form class="search" role="search" @onsubmit="SearchAsync">
+            <FluentIcon Value="@(new Icons.Regular.Size16.Search())" Class="search-icon" aria-hidden="true" />
+            <input type="search" @bind="_search" placeholder="Pesquisar faturas" aria-label="Pesquisar faturas por nome, fornecedor, NIF ou número" />
+        </form>
+        <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true"
+                      IconStart="@(_dark ? new Icons.Regular.Size20.WeatherSunny() : new Icons.Regular.Size20.WeatherMoon())"
+                      Title="@(_dark ? "Tema claro" : "Tema escuro")" OnClick="SwitchThemeAsync" />
+        @if (Auth.Enabled)
+        {
+            <span class="user-name" title="@State.Caller?.Name">@State.Caller?.Name</span>
+            <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true" IconStart="@(new Icons.Regular.Size20.SignOut())"
+                          Title="Terminar sessão" OnClick="SignOut" />
+        }
+    </header>
+
+    <nav id="menu-lateral" class="sidenav" aria-label="Biblioteca">
+        <ul>
+            @NavItem("", "Os meus ficheiros", new Icons.Regular.Size20.Folder(), null)
+            @NavItem("recentes", "Recentes", new Icons.Regular.Size20.Clock(), null)
+            @NavItem("por-rever", "Por rever", new Icons.Regular.Size20.ErrorCircle(), State.Counts?.Review)
+            @NavItem("reciclagem", "Reciclagem", new Icons.Regular.Size20.Delete(), null)
+            @NavItem("dashboard", "Dashboard", new Icons.Regular.Size20.DataBarVertical(), null)
+        </ul>
+        @if (State.Counts is { InProgress: > 0 } counts)
+        {
+            <p class="nav-note" role="status">
+                <FluentSpinner Size="SpinnerSize.ExtraSmall" aria-hidden="true" />
+                @Texts.Count(counts.InProgress, "fatura em leitura", "faturas em leitura")
+            </p>
+        }
+    </nav>
+    <div class="nav-scrim" @onclick="CloseNav" aria-hidden="true"></div>
+
+    <main id="conteudo" class="content" tabindex="-1">
+        @if (State.Problem is { } problem)
+        {
+            <div class="banner banner-error" role="alert">
+                <FluentIcon Value="@(new Icons.Regular.Size20.PlugDisconnected())" aria-hidden="true" />
+                <span>@problem</span>
+            </div>
+        }
+        @if (State.AccessDenied)
+        {
+            <div class="page">
+                <h1 class="page-title" tabindex="-1">Sem acesso</h1>
+                <p role="alert">A sua conta iniciou sessão, mas ainda não tem acesso ao InvoiceDrop. Peça ao administrador para lhe atribuir o papel Membro.</p>
+                @if (Auth.Enabled)
+                {
+                    <p><FluentButton Appearance="ButtonAppearance.Outline" OnClick="SignOut">Terminar sessão</FluentButton></p>
+                }
+            </div>
+        }
+        else
+        {
+            @Body
+        }
+    </main>
+
+    <UploadPanel />
+
+    @if (_dragging)
+    {
+        <div class="drop-overlay" aria-hidden="true">
+            <div class="drop-message">
+                <FluentIcon Value="@(new Icons.Regular.Size48.CloudArrowUp())" />
+                <span>Largue os ficheiros para os carregar</span>
+                <small>PDF, JPEG, PNG ou WebP até 20 MB. Largue sobre uma pasta para os guardar nela.</small>
+            </div>
+        </div>
+    }
+</div>
+<div class="sr-only" role="status" aria-live="polite">@_announcement</div>
+<FluentProviders />
+
+@code {
+    private string? _search;
+    private bool _navOpen;
+    private bool _dragging;
+    private bool _dark;
+    private string? _announcement;
+    private Timer? _timer;
+    private bool _loaded;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthenticationState { get; set; }
+
+    protected override void OnInitialized()
+    {
+        State.Changed += Refresh;
+        Uploads.Changed += Refresh;
+        Uploads.Uploaded += OnUploaded;
+        Script.DragChanged += OnDragChanged;
+        Script.FilesArrived += OnFilesArrived;
+        Nav.LocationChanged += OnLocationChanged;
+        _timer = new Timer(_ => _ = InvokeAsync(() => _loaded ? State.RefreshCountsAsync() : Task.CompletedTask), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await Script.StartAsync();
+            _dark = await Theme.IsDarkModeAsync();
+            StateHasChanged();
+        }
+
+        // The layout also frames "A verificar a sessão…" while a sign-in is being completed. Calling the API
+        // then finds no token yet and starts a second sign-in, which strands the callback page; so the API is
+        // first called once the session is known.
+        var signedIn = await IsSignedInAsync();
+        if (_loaded || !signedIn)
+        {
+            return;
+        }
+
+        _loaded = true;
+        await State.RefreshCallerAsync();
+        if (!State.AccessDenied)
+        {
+            await Task.WhenAll(State.RefreshCountsAsync(), State.RefreshFoldersAsync());
+        }
+        StateHasChanged();
+    }
+
+    private async Task<bool> IsSignedInAsync()
+    {
+        if (!Auth.Enabled)
+        {
+            return true;
+        }
+
+        if (AuthenticationState is null)
+        {
+            return false;
+        }
+
+        var state = await AuthenticationState;
+        return state.User.Identity?.IsAuthenticated == true;
+    }
+
+    private RenderFragment NavItem(string href, string label, Icon icon, int? count) => __builder =>
+    {
+        var active = IsActive(href);
+        <li>
+            <a href="@href" class="nav-item @(active ? "active" : null)" aria-current="@(active ? "page" : null)" @onclick="CloseNav">
+                <FluentIcon Value="@icon" aria-hidden="true" />
+                <span class="nav-label">@label</span>
+                @if (count is > 0)
+                {
+                    <span class="count" aria-label="@Texts.Count(count.Value, "fatura", "faturas")">@count</span>
+                }
+            </a>
+        </li>
+    };
+
+    private bool IsActive(string href)
+    {
+        var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0];
+        return href.Length == 0
+            ? path.Length == 0 || path.StartsWith("pasta/", StringComparison.Ordinal)
+            : path == href || path.StartsWith(href + "/", StringComparison.Ordinal);
+    }
+
+    private void SearchAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(_search))
+        {
+            Nav.NavigateTo($"pesquisa?q={Uri.EscapeDataString(_search.Trim())}");
+        }
+    }
+
+    private void ToggleNav() => _navOpen = !_navOpen;
+
+    private void CloseNav() => _navOpen = false;
+
+    private async Task SwitchThemeAsync()
+    {
+        await Theme.SwitchThemeAsync();
+        _dark = await Theme.IsDarkModeAsync();
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    private void SignOut() => Nav.NavigateToLogout("authentication/logout");
+
+    private void OnDragChanged(bool active) => _ = InvokeAsync(() =>
+    {
+        _dragging = active;
+        StateHasChanged();
+    });
+
+    private void OnFilesArrived(IReadOnlyList<PickedFile> files, string? target) => _ = InvokeAsync(async () =>
+    {
+        var folder = target switch
+        {
+            null => State.CurrentFolderId,
+            "root" => null,
+            _ => target,
+        };
+        _announcement = $"{Texts.Count(files.Count, "ficheiro adicionado", "ficheiros adicionados")} aos envios.";
+        await Uploads.AddAsync(files, folder);
+        StateHasChanged();
+    });
+
+    private void OnUploaded(UploadItem item) => _ = InvokeAsync(() => State.RefreshCountsAsync());
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => _ = InvokeAsync(() =>
+    {
+        _navOpen = false;
+        StateHasChanged();
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        State.Changed -= Refresh;
+        Uploads.Changed -= Refresh;
+        Uploads.Uploaded -= OnUploaded;
+        Script.DragChanged -= OnDragChanged;
+        Script.FilesArrived -= OnFilesArrived;
+        Nav.LocationChanged -= OnLocationChanged;
+        if (_timer is not null)
+        {
+            await _timer.DisposeAsync();
+        }
+    }
+}

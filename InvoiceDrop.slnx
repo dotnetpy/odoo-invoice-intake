@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/InvoiceDrop.Core/InvoiceDrop.Core.csproj" />
+    <Project Path="src/InvoiceDrop.Functions/InvoiceDrop.Functions.csproj" />
+    <Project Path="src/InvoiceDrop.Web/InvoiceDrop.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/InvoiceDrop.Tests/InvoiceDrop.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,24 @@
+<span class="status status-@Status.ToString().ToLowerInvariant()">
+    @if (Status is InvoiceStatus.Queued or InvoiceStatus.Processing)
+    {
+        <FluentSpinner Size="SpinnerSize.Tiny" aria-hidden="true" />
+    }
+    else
+    {
+        <FluentIcon Value="@Icon" aria-hidden="true" />
+    }
+    <span>@Texts.Status(Status)</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public InvoiceStatus Status { get; set; }
+
+    private Icon Icon => Status switch
+    {
+        InvoiceStatus.Posted => new Icons.Filled.Size16.CheckmarkCircle(),
+        InvoiceStatus.NeedsReview => new Icons.Filled.Size16.Warning(),
+        InvoiceStatus.Duplicate => new Icons.Regular.Size16.DocumentCopy(),
+        _ => new Icons.Regular.Size16.Delete(),
+    };
+}

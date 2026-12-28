@@ -1,0 +1,136 @@
+# Manual deploy of the API and the site. Nothing runs on push. The infrastructure is deployed
+# from a terminal with what-if first (see README).
+#
+# Azure login is OIDC: no stored Azure secret. The settings below are GitHub Environment `prod`
+# secrets rather than variables, so that the run logs mask them; the hosts derived from them are
+# masked as well:
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID  deploy identity
+#   RESOURCE_GROUP, FUNCTION_APP_NAME, STATIC_SITE_NAME     from the Bicep outputs
+#   API_BASE_URL                                            https://<app>.azurewebsites.net/api/
+#   AUTH_AUTHORITY, AUTH_CLIENT_ID, AUTH_API_SCOPE          External ID: site app and API scope
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to deploy
+        type: choice
+        options: [both, api, site]
+        default: both
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - run: dotnet restore InvoiceDrop.slnx --locked-mode
+      - run: dotnet build InvoiceDrop.slnx --configuration Release --no-restore
+      - run: dotnet test --solution InvoiceDrop.slnx --configuration Release --no-build
+
+      - name: Mask the hosts
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          AUTH_AUTHORITY: ${{ secrets.AUTH_AUTHORITY }}
+        run: |
+          for url in "$API_BASE_URL" "$AUTH_AUTHORITY"; do
+            host=$(sed -E 's#^https://([^/]+).*#\1#' <<<"$url")
+            [ -n "$host" ] && echo "::add-mask::$host"
+          done
+
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Publish API
+        if: inputs.target != 'site'
+        run: dotnet publish src/InvoiceDrop.Functions --configuration Release --no-restore --runtime linux-x64 --self-contained false --output publish/api
+      - name: Deploy API
+        if: inputs.target != 'site'
+        uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
+        with:
+          app-name: ${{ secrets.FUNCTION_APP_NAME }}
+          package: publish/api
+          sku: flexconsumption
+
+      - name: Publish site
+        if: inputs.target != 'api'
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          AUTH_AUTHORITY: ${{ secrets.AUTH_AUTHORITY }}
+          AUTH_CLIENT_ID: ${{ secrets.AUTH_CLIENT_ID }}
+          AUTH_API_SCOPE: ${{ secrets.AUTH_API_SCOPE }}
+        run: |
+          dotnet publish src/InvoiceDrop.Web --configuration Release --no-restore --output publish/web
+          root=publish/web/wwwroot
+          jq -n --arg api "$API_BASE_URL" --arg authority "$AUTH_AUTHORITY" \
+                --arg client "$AUTH_CLIENT_ID" --arg scope "$AUTH_API_SCOPE" \
+            '{Api: {BaseUrl: $api}, Auth: {Authority: $authority, ClientId: $client, ApiScope: $scope}}' \
+            > "$root/appsettings.json"
+          rm -f "$root"/appsettings.json.gz "$root"/appsettings.json.br
+          api_origin=$(grep -oE '^https://[^/]+' <<<"$API_BASE_URL")
+          auth_origin=$(grep -oE '^https://[^/]+' <<<"$AUTH_AUTHORITY")
+          sed -i "s#__API_ORIGIN__#$api_origin#g; s#__AUTH_ORIGIN__#$auth_origin#g" "$root/staticwebapp.config.json"
+          if grep -q '__' "$root/staticwebapp.config.json" || [ -z "$api_origin" ] || [ -z "$auth_origin" ]; then
+            echo "Site settings are incomplete"; exit 1
+          fi
+      - name: Site deployment token
+        if: inputs.target != 'api'
+        id: swa
+        env:
+          STATIC_SITE_NAME: ${{ secrets.STATIC_SITE_NAME }}
+          RESOURCE_GROUP: ${{ secrets.RESOURCE_GROUP }}
+        run: |
+          # The upload step prints the site's address, so it is masked before that step runs.
+          site_host=$(az staticwebapp show --name "$STATIC_SITE_NAME" --resource-group "$RESOURCE_GROUP" \
+            --query defaultHostname --output tsv)
+          [ -n "$site_host" ] && echo "::add-mask::$site_host"
+          token=$(az staticwebapp secrets list --name "$STATIC_SITE_NAME" \
+            --resource-group "$RESOURCE_GROUP" --query properties.apiKey --output tsv)
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+      - name: Deploy site
+        if: inputs.target != 'api'
+        uses: Azure/static-web-apps-deploy@4d27395796ac319302594769cfe812bd207490b1 # v1
+        with:
+          azure_static_web_apps_api_token: ${{ steps.swa.outputs.token }}
+          action: upload
+          app_location: publish/web/wwwroot
+          skip_app_build: true
+          skip_api_build: true
+
+      - name: Smoke test (calls without a valid token must be refused)
+        if: inputs.target != 'site'
+        env:
+          API: ${{ secrets.API_BASE_URL }}
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            health=$(curl -s -o /dev/null -w '%{http_code}' "${API}health" || true)
+            [ "$health" = "200" ] && break
+            echo "attempt $attempt: health HTTP $health"; sleep 20
+          done
+          [ "$health" = "200" ] || exit 1
+          none=$(curl -s -o /dev/null -w '%{http_code}' "${API}invoices")
+          bad=$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer not-a-token' "${API}invoices")
+          echo "no token: $none, bad token: $bad"
+          [ "$none" = "401" ] && [ "$bad" = "401" ]

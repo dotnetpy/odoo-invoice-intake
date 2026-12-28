@@ -1,0 +1,297 @@
+@page "/"
+@page "/pasta/{FolderId}"
+@page "/recentes"
+@page "/por-rever"
+@page "/reciclagem"
+@page "/pesquisa"
+@page "/relatorio"
+@implements IAsyncDisposable
+
+<PageTitle>@Title · InvoiceDrop</PageTitle>
+
+<div class="library @(_showDetails ? "with-details" : null)">
+    <div class="library-main">
+        <div class="commandbar @(_selection.IsEmpty ? null : "has-selection")" role="toolbar" aria-label="Comandos" aria-controls="lista">
+            <div class="commands">
+                @foreach (var command in Commands)
+                {
+                    <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@command.Icon" OnClick="command.Run"
+                                  Title="@command.Label" aria-label="@command.Label">
+                        <span class="command-label">@command.Label</span>
+                    </FluentButton>
+                }
+            </div>
+            <div class="commands commands-end">
+                @if (!_selection.IsEmpty)
+                {
+                    <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.Dismiss())"
+                                  OnClick="ClearSelection" Title="Limpar a seleção" aria-label="@($"Limpar a seleção ({_selection.Count})")">
+                        <span class="selection-count">@Texts.Count(_selection.Count, "selecionado", "selecionados")</span>
+                    </FluentButton>
+                }
+                <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.ArrowSort())" Class="view-tool"
+                              Title="Ordenar" aria-label="Ordenar" OnClick="e => OpenMenu(MenuKind.Sort, e)" aria-haspopup="menu">
+                    <span class="command-label">Ordenar</span>
+                </FluentButton>
+                <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.Filter())" Class="view-tool"
+                              Title="Filtrar" aria-label="@(_filter == StatusFilter.All ? "Filtrar" : $"Filtrar: {FilterLabel(_filter)}")" OnClick="e => OpenMenu(MenuKind.Filter, e)" aria-haspopup="menu">
+                    <span class="command-label">@(_filter == StatusFilter.All ? "Filtrar" : FilterLabel(_filter))</span>
+                </FluentButton>
+                <FluentButton Appearance="ButtonAppearance.Subtle" IconOnly="true" Class="view-tool"
+                              IconStart="@(_tiles ? new Icons.Regular.Size20.AppsList() : new Icons.Regular.Size20.Grid())"
+                              Title="@(_tiles ? "Ver em lista" : "Ver em mosaico")" OnClick="() => _tiles = !_tiles" />
+                <FluentButton Appearance="@(_showDetails ? ButtonAppearance.Outline : ButtonAppearance.Subtle)" IconOnly="true"
+                              IconStart="@(new Icons.Regular.Size20.Info())" Title="Detalhes"
+                              aria-pressed="@(_showDetails ? "true" : "false")" OnClick="ToggleDetailsAsync" />
+            </div>
+        </div>
+
+        <input type="file" class="hidden-input" multiple accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+               @ref="_fileInput" tabindex="-1" aria-hidden="true" />
+        <input type="file" class="hidden-input" accept="image/*" capture="environment"
+               @ref="_cameraInput" tabindex="-1" aria-hidden="true" />
+
+        <div class="location">
+            @if (_view == LibraryView.Folder)
+            {
+                <nav aria-label="Pastas">
+                    <ol class="breadcrumb">
+                        <li data-drop-folder="root" class="@(_dropKey == RootKey ? "drop-target" : null)"
+                            @ondragover:preventDefault @ondragenter="() => _dropKey = RootKey" @ondragleave="() => LeaveDrop(RootKey)"
+                            @ondrop="() => DropAsync(null)">
+                            @if (FolderId is null)
+                            {
+                                <h1 aria-current="page">Os meus ficheiros</h1>
+                            }
+                            else
+                            {
+                                <a href="">Os meus ficheiros</a>
+                            }
+                        </li>
+                        @foreach (var folder in State.PathTo(FolderId))
+                        {
+                            var key = FolderKey(folder.Id);
+                            <li data-drop-folder="@folder.Id" class="@(_dropKey == key ? "drop-target" : null)"
+                                @ondragover:preventDefault @ondragenter="() => _dropKey = key" @ondragleave="() => LeaveDrop(key)"
+                                @ondrop="() => DropAsync(folder.Id)">
+                                @if (folder.Id == FolderId)
+                                {
+                                    <h1 aria-current="page">@folder.Name</h1>
+                                }
+                                else
+                                {
+                                    <a href="@($"pasta/{folder.Id}")">@folder.Name</a>
+                                }
+                            </li>
+                        }
+                    </ol>
+                </nav>
+            }
+            else
+            {
+                <h1>@Title</h1>
+            }
+        </div>
+
+        @if (_notice is not null)
+        {
+            <div class="banner @(_noticeError ? "banner-error" : "banner-info")" role="@(_noticeError ? "alert" : "status")">
+                <span>@_notice</span>
+                <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true" Size="ButtonSize.Small"
+                              IconStart="@(new Icons.Regular.Size16.Dismiss())" Title="Fechar aviso" OnClick="() => _notice = null" />
+            </div>
+        }
+
+        @if (_view == LibraryView.Recycle && _rows.Count > 0)
+        {
+            <p class="hint">Descartar não altera o Odoo. Um rascunho já criado continua lá e, se for o caso, é apagado no Odoo.</p>
+        }
+
+        <div class="items-area" @onclick="ClearSelection" @oncontextmenu="OpenBackgroundMenu" @oncontextmenu:preventDefault>
+            @if (_loading && _rows.Count == 0)
+            {
+                <p class="empty" role="status"><FluentSpinner Size="SpinnerSize.Small" aria-hidden="true" /> A carregar…</p>
+            }
+            else if (_rows.Count == 0)
+            {
+                <div class="empty">
+                    <FluentIcon Value="@EmptyIcon" Width="48px" aria-hidden="true" />
+                    <p>@EmptyText</p>
+                </div>
+            }
+            else
+            {
+                <div id="lista" class="@(_tiles ? "tiles" : "list")" role="grid" data-keys="grid"
+                     aria-label="@Title" aria-multiselectable="true" aria-rowcount="@_rows.Count" @onkeydown="KeyDownAsync">
+                    @if (!_tiles)
+                    {
+                        <div class="list-head" role="row">
+                            <span role="columnheader" class="col-check"><span class="sr-only">Seleção</span></span>
+                            @Header(SortKey.Name, "Nome", "col-name")
+                            @Header(SortKey.Status, "Estado", "col-status")
+                            @Header(SortKey.Supplier, "Fornecedor", "col-supplier")
+                            @Header(SortKey.Total, "Total", "col-total")
+                            @Header(SortKey.Modified, "Modificado", "col-modified")
+                        </div>
+                    }
+                    @foreach (var row in _rows)
+                    {
+                        var selected = _selection.Contains(row.Key);
+                        var drop = row.Folder is not null && _dropKey == row.Key;
+                        <div role="row" class="item @(selected ? "selected" : null) @(drop ? "drop-target" : null) @(_dragKeys?.Contains(row.Key) == true ? "dragging" : null)"
+                             data-item-id="@row.Key" data-drop-folder="@row.Folder?.Id"
+                             tabindex="@(_selection.Focus == row.Key || (_selection.Focus is null && row == _rows[0]) ? 0 : -1)"
+                             aria-selected="@(selected ? "true" : "false")" aria-label="@RowLabel(row)"
+                             draggable="@(_view != LibraryView.Recycle ? "true" : "false")"
+                             @onclick="e => Click(row, e)" @onclick:stopPropagation
+                             @ondblclick="() => OpenAsync(row)"
+                             @oncontextmenu="e => OpenContextMenu(row, e)" @oncontextmenu:preventDefault @oncontextmenu:stopPropagation
+                             @ondragstart="() => DragStart(row)" @ondragend="DragEnd"
+                             @ondragover:preventDefault="@(row.Folder is not null)"
+                             @ondragenter="() => EnterDrop(row)" @ondragleave="() => LeaveDrop(row.Key)"
+                             @ondrop="() => DropOnRowAsync(row)">
+                            <span role="gridcell" class="col-check">
+                                <span class="check" role="checkbox" aria-checked="@(selected ? "true" : "false")" aria-label="Selecionar"
+                                      @onclick="() => Toggle(row)" @onclick:stopPropagation>
+                                    @if (selected)
+                                    {
+                                        <FluentIcon Value="@(new Icons.Filled.Size20.CheckmarkCircle())" aria-hidden="true" />
+                                    }
+                                    else
+                                    {
+                                        <FluentIcon Value="@(new Icons.Regular.Size20.Circle())" aria-hidden="true" />
+                                    }
+                                </span>
+                            </span>
+                            <span role="gridcell" class="col-name">
+                                <FluentIcon Value="@RowIcon(row)" Width="@(_tiles ? "48px" : "24px")" Class="@(row.Folder is null ? "item-icon" : "item-icon folder-icon")" aria-hidden="true" />
+                                <span class="name-text">
+                                    <span class="item-name" title="@row.Name">@row.Name</span>
+                                    @if (row.Invoice is { } sub)
+                                    {
+                                        <span class="item-sub">
+                                            <StatusBadge Status="sub.Status" />
+                                            @if (sub.SupplierName is { } supplierName)
+                                            {
+                                                <span>@supplierName</span>
+                                            }
+                                            @if (sub.Total is not null)
+                                            {
+                                                <span>@Texts.Money(sub.Total)</span>
+                                            }
+                                        </span>
+                                    }
+                                </span>
+                            </span>
+                            @if (!_tiles)
+                            {
+                                <span role="gridcell" class="col-status">
+                                    @if (row.Invoice is { } inv)
+                                    {
+                                        <StatusBadge Status="inv.Status" />
+                                    }
+                                </span>
+                                <span role="gridcell" class="col-supplier">@row.Invoice?.SupplierName</span>
+                                <span role="gridcell" class="col-total">@Texts.Money(row.Invoice?.Total)</span>
+                                <span role="gridcell" class="col-modified">@(row.Invoice is { } m ? Texts.Time(m.UpdatedAt) : "")</span>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+
+    @if (_showDetails)
+    {
+        <DetailsPane Summary="SingleInvoice" Detail="_detail" Folder="SingleFolder" SelectedCount="_selection.Count"
+                     Loading="_detailLoading" OnClose="() => _showDetails = false" />
+    }
+</div>
+
+@if (_menu is not null)
+{
+    <PopupMenu Entries="_menu.Value.Entries" Label="@_menu.Value.Label" X="_menu.Value.X" Y="_menu.Value.Y" OnClose="CloseMenuAsync" />
+}
+
+@switch (_dialog)
+{
+    case DialogKind.NewFolder:
+    case DialogKind.Rename:
+        <Modal Title="@(_dialog == DialogKind.NewFolder ? "Pasta nova" : "Mudar o nome")" OnClose="CloseDialog">
+            <ChildContent>
+                <form id="name-form" @onsubmit="SubmitNameAsync">
+                    <label for="name-input">Nome</label>
+                    <input id="name-input" class="text-input" @bind="_dialogText" @bind:event="oninput" maxlength="120" autocomplete="off"
+                           aria-invalid="@(_dialogError is null ? "false" : "true")" aria-describedby="name-error" />
+                    <p id="name-error" class="field-error" role="alert">@_dialogError</p>
+                </form>
+            </ChildContent>
+            <Actions>
+                <FluentButton Appearance="ButtonAppearance.Primary" Type="ButtonType.Submit" form="name-form" Disabled="@(_busy || string.IsNullOrWhiteSpace(_dialogText))">
+                    @(_dialog == DialogKind.NewFolder ? "Criar" : "Guardar")
+                </FluentButton>
+                <FluentButton OnClick="CloseDialog">Cancelar</FluentButton>
+            </Actions>
+        </Modal>
+        break;
+
+    case DialogKind.Move:
+        <Modal Title="@($"Mover {Texts.Count(_selection.Count, "item", "itens")}")" OnClose="CloseDialog">
+            <ChildContent>
+                <div class="folder-picker" role="radiogroup" aria-label="Pasta de destino">
+                    @foreach (var (folder, depth) in MoveTargets())
+                    {
+                        var id = folder?.Id;
+                        var blocked = folder is not null && BlockedTargets().Contains(folder.Id);
+                        <label class="folder-option @(blocked ? "disabled" : null)" style="@($"padding-inline-start:{8 + depth * 20}px")">
+                            <input type="radio" name="move-target" checked="@(_moveTarget == id)" disabled="@blocked"
+                                   @onchange="() => _moveTarget = id" />
+                            <FluentIcon Value="@(new Icons.Regular.Size20.Folder())" aria-hidden="true" />
+                            <span>@(folder?.Name ?? "Os meus ficheiros")</span>
+                        </label>
+                    }
+                </div>
+                <p class="field-error" role="alert">@_dialogError</p>
+            </ChildContent>
+            <Actions>
+                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="_busy" OnClick="SubmitMoveAsync">Mover para aqui</FluentButton>
+                <FluentButton OnClick="CloseDialog">Cancelar</FluentButton>
+            </Actions>
+        </Modal>
+        break;
+
+    case DialogKind.Discard:
+        <Modal Title="@($"Descartar {Texts.Count(SelectedInvoices.Count, "fatura", "faturas")}?")" Alert="true" OnClose="CloseDialog">
+            <ChildContent>
+                <p>Vão para a Reciclagem e podem ser restauradas.</p>
+                <p class="@(SelectedInvoices.Any(i => i.Status == InvoiceStatus.Posted) ? "note note-warning" : null)">
+                    <strong>Descartar não altera o Odoo.</strong>
+                    @if (SelectedInvoices.Any(i => i.Status == InvoiceStatus.Posted))
+                    {
+                        <span> Há faturas já lançadas: o rascunho continua no Odoo e, se for o caso, tem de ser apagado lá.</span>
+                    }
+                </p>
+            </ChildContent>
+            <Actions>
+                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="_busy" OnClick="SubmitDiscardAsync" data-autofocus>Descartar</FluentButton>
+                <FluentButton OnClick="CloseDialog">Cancelar</FluentButton>
+            </Actions>
+        </Modal>
+        break;
+
+    case DialogKind.DeleteFolder:
+        <Modal Title="@($"Eliminar a pasta «{SingleFolder?.Name}»?")" Alert="true" OnClose="CloseDialog">
+            <ChildContent>
+                <p>Só é possível eliminar uma pasta vazia. As faturas descartadas que ela tenha continuam na Reciclagem.</p>
+                <p class="field-error" role="alert">@_dialogError</p>
+            </ChildContent>
+            <Actions>
+                <FluentButton Appearance="ButtonAppearance.Primary" Disabled="_busy" OnClick="SubmitDeleteFolderAsync">Eliminar</FluentButton>
+                <FluentButton OnClick="CloseDialog">Cancelar</FluentButton>
+            </Actions>
+        </Modal>
+        break;
+}
+
+<div class="sr-only" role="status" aria-live="polite">@_liveText</div>

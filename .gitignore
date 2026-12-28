@@ -1,0 +1,36 @@
+# Build
+[Bb]in/
+[Oo]bj/
+artifacts/
+publish/
+TestResults/
+coverage*/
+*.binlog
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+local.settings.json
+appsettings.*.local.json
+*.local.*
+*.pfx
+*.pubxml
+
+# Local data
+samples/
+.azurite/
+__azurite*
+__blobstorage__/
+__queuestorage__/
+
+# OS
+.DS_Store
+Thumbs.db

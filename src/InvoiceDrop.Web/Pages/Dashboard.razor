@@ -1,0 +1,187 @@
+@page "/dashboard"
+@using System.Globalization
+@using InvoiceDrop.Core.Extraction
+@using InvoiceDrop.Core.Validation
+@implements IDisposable
+@inject LibraryApi Api
+@inject LibraryScript Script
+@inject NavigationManager Nav
+@inject TimeProvider Time
+
+<PageTitle>Dashboard · InvoiceDrop</PageTitle>
+
+<div class="page dashboard">
+    <h1 class="page-title" tabindex="-1">Dashboard</h1>
+
+    <div class="period-bar" role="group" aria-label="Período">
+        @foreach (var preset in _presets)
+        {
+            <button type="button" class="period-option" aria-pressed="@(_period.Key == preset.Key ? "true" : "false")"
+                    @onclick="() => ChooseAsync(preset)">@preset.Label</button>
+        }
+        <button type="button" class="period-option" aria-pressed="@(_period.Key == Period.Custom ? "true" : "false")"
+                aria-expanded="@(_customOpen ? "true" : "false")" aria-controls="periodo-personalizado"
+                @onclick="() => _customOpen = !_customOpen">Personalizado</button>
+        <span class="period-actions">
+            <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.ArrowClockwise())" OnClick="LoadAsync" Title="Atualizar">
+                <span class="command-label">Atualizar</span>
+            </FluentButton>
+            <FluentButton Appearance="ButtonAppearance.Subtle" IconStart="@(new Icons.Regular.Size20.ArrowDownload())" OnClick="ExportAsync"
+                          Disabled="@(_report is null || _exporting)" Title="Exportar as faturas do período em CSV">
+                <span class="command-label">Exportar CSV</span>
+            </FluentButton>
+        </span>
+    </div>
+
+    @if (_customOpen)
+    {
+        <form id="periodo-personalizado" class="custom-period" @onsubmit="ApplyCustomAsync" @onsubmit:preventDefault="true">
+            <label>De <input type="date" class="text-input" @bind="_customFrom" /></label>
+            <label>Até <input type="date" class="text-input" @bind="_customTo" /></label>
+            <FluentButton Appearance="ButtonAppearance.Primary" Type="ButtonType.Submit">Aplicar</FluentButton>
+            @if (_customError is not null)
+            {
+                <span class="field-error-text" role="alert">@_customError</span>
+            }
+        </form>
+    }
+
+    <p class="muted period-text">Faturas carregadas de @ReportLinks.PeriodText(_period.From, _period.To), pelo estado atual. Cada número abre a lista dessas faturas.</p>
+
+    @if (_problem is not null)
+    {
+        <div class="banner banner-error" role="alert">
+            <span>@_problem</span>
+            <FluentButton Appearance="ButtonAppearance.Subtle" OnClick="LoadAsync">Tentar de novo</FluentButton>
+        </div>
+    }
+
+    @if (_report is { } report)
+    {
+        @if (report.Truncated)
+        {
+            <div class="note note-warning">O período tem mais de @ReportFilter.MaxRecords.ToString(Texts.Culture) faturas; os números contam só as mais recentes. Escolha um período mais curto.</div>
+        }
+
+        <ul class="tiles-stats" aria-label="Faturas do período">
+            @foreach (var group in report.Groups)
+            {
+                <li class="stat @(group.Group == ReportGroup.Review && group.Count > 0 ? "stat-warning" : null)">
+                    <a href="@ReportLinks.Page(new ReportFilter(report.From, report.To, group.Group))">
+                        <span class="stat-value">@group.Count.ToString(Texts.Culture)</span>
+                        <span class="stat-label">@Texts.Group(group.Group)</span>
+                    </a>
+                </li>
+            }
+        </ul>
+
+        <div class="dashboard-grid">
+            <section class="panel" aria-labelledby="motivos-titulo">
+                <h2 id="motivos-titulo" class="section-title">Motivos mais frequentes</h2>
+                <p class="panel-note">Faturas por rever do período; uma fatura pode ter mais de um motivo.</p>
+                @if (report.Reasons.Length == 0)
+                {
+                    <p class="muted">Nenhuma fatura por rever neste período.</p>
+                }
+                else
+                {
+                    <ol class="bars">
+                        @foreach (var reason in report.Reasons)
+                        {
+                            var (text, next) = Texts.Reason(reason.Reason);
+                            <li>
+                                <a class="bar-row" href="@ReportLinks.Page(new ReportFilter(report.From, report.To, ReportGroup.Review, reason.Reason))"
+                                   title="@($"{text} {next}")">
+                                    <span class="bar-label">@Texts.ReasonLabel(reason.Reason)</span>
+                                    <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="@Width(reason.Count, report.Reasons[0].Count)"></span></span>
+                                    <span class="bar-value">@reason.Count.ToString(Texts.Culture)</span>
+                                </a>
+                            </li>
+                        }
+                    </ol>
+                }
+            </section>
+
+            <section class="panel" aria-labelledby="camadas-titulo">
+                <h2 id="camadas-titulo" class="section-title">Camada que resolveu</h2>
+                <p class="panel-note">A leitura que completou os dados de cada fatura do período.</p>
+                @if (report.Layers.Length == 0)
+                {
+                    <p class="muted">Nenhuma fatura lida neste período.</p>
+                }
+                else
+                {
+                    <ol class="bars">
+                        @foreach (var layer in report.Layers)
+                        {
+                            <li>
+                                <a class="bar-row" href="@ReportLinks.Page(new ReportFilter(report.From, report.To, ResolvedBy: layer.Source))">
+                                    <span class="bar-label">@Texts.Source(layer.Source)</span>
+                                    <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="@Width(layer.Count, report.Layers[0].Count)"></span></span>
+                                    <span class="bar-value">@layer.Count.ToString(Texts.Culture)</span>
+                                </a>
+                            </li>
+                        }
+                    </ol>
+                }
+            </section>
+
+            <section class="panel panel-wide" aria-labelledby="pendentes-titulo">
+                <h2 id="pendentes-titulo" class="section-title">Pendências mais antigas</h2>
+                <p class="panel-note">De qualquer período: por rever, na fila ou em leitura.</p>
+                @if (report.Oldest.Length == 0)
+                {
+                    <p class="muted">Não há pendências.</p>
+                }
+                else
+                {
+                    <table class="data-table stacked">
+                        <thead>
+                            <tr><th scope="col">Fatura</th><th scope="col">Carregada</th><th scope="col">Estado</th><th scope="col">Próximo passo</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in report.Oldest)
+                            {
+                                var invoice = item.Invoice;
+                                <tr>
+                                    <td><a href="@($"rever/{Uri.EscapeDataString(invoice.Id)}")">@invoice.Name</a></td>
+                                    <td>@Texts.Time(invoice.UploadedAt)</td>
+                                    <td><StatusBadge Status="invoice.Status" /></td>
+                                    <td>@NextStep(item)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </section>
+
+            <section class="panel panel-wide" aria-labelledby="cotas-titulo">
+                <h2 id="cotas-titulo" class="section-title">Uso das cotas gratuitas</h2>
+                <p class="panel-note">Chamadas feitas pelo InvoiceDrop. O dia do Gemini conta na hora do Pacífico; os outros em UTC; o mês em UTC. Os limites vêm da configuração e só aparecem quando estão definidos.</p>
+                <table class="data-table">
+                    <thead>
+                        <tr><th scope="col">Serviço</th><th scope="col">Hoje</th><th scope="col">Este mês</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var quota in report.Quotas)
+                        {
+                            <tr>
+                                <th scope="row">@Texts.Source(quota.Source)</th>
+                                <td>@Usage(quota.Today, quota.PerDay)</td>
+                                <td>@Usage(quota.Month, quota.PerMonth)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (report.Quotas.All(q => q.PerDay is null && q.PerMonth is null))
+                {
+                    <p class="panel-note">Sem limites configurados. Para os comparar, o administrador define Quotas:Gemini:PerDay, Quotas:Groq:PerDay e Quotas:DocumentIntelligence:PerMonth com os valores da consola de cada serviço.</p>
+                }
+            </section>
+        </div>
+    }
+    else if (_problem is null)
+    {
+        <p role="status"><FluentSpinner Size="SpinnerSize.Small" aria-hidden="true" /> A carregar…</p>
+    }
+</div>

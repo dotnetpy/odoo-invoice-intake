@@ -1,0 +1,87 @@
+@implements IDisposable
+@inject UploadManager Uploads
+
+@if (Uploads.Items.Count > 0)
+{
+    <section class="upload-panel @(_collapsed ? "collapsed" : null)" aria-label="Envios">
+        <header>
+            <h2 id="envios-titulo">@Title</h2>
+            @if (Uploads.ActiveCount > 1)
+            {
+                <FluentButton Appearance="ButtonAppearance.Subtle" Size="ButtonSize.Small" OnClick="Uploads.CancelAllAsync">Cancelar todos</FluentButton>
+            }
+            <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true" Size="ButtonSize.Small"
+                          IconStart="@(_collapsed ? new Icons.Regular.Size16.ChevronUp() : new Icons.Regular.Size16.ChevronDown())"
+                          Title="@(_collapsed ? "Mostrar envios" : "Ocultar envios")"
+                          aria-expanded="@(_collapsed ? "false" : "true")" OnClick="() => _collapsed = !_collapsed" />
+            @if (Uploads.ActiveCount == 0)
+            {
+                <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true" Size="ButtonSize.Small"
+                              IconStart="@(new Icons.Regular.Size16.Dismiss())" Title="Fechar" OnClick="Uploads.ClearFinishedAsync" />
+            }
+        </header>
+        @if (!_collapsed)
+        {
+            <ul aria-labelledby="envios-titulo">
+                @foreach (var item in Uploads.Items)
+                {
+                    <li class="upload upload-@item.State.ToString().ToLowerInvariant()">
+                        <div class="upload-line">
+                            <FluentIcon Value="@Icon(item)" aria-hidden="true" />
+                            <span class="upload-name" title="@item.Name">@item.Name</span>
+                            @if (item.IsActive)
+                            {
+                                <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true" Size="ButtonSize.Small"
+                                              IconStart="@(new Icons.Regular.Size16.Dismiss())" Title="@($"Cancelar {item.Name}")"
+                                              OnClick="() => Uploads.CancelAsync(item)" />
+                            }
+                            else if (item.CanRetry)
+                            {
+                                <FluentButton Appearance="ButtonAppearance.Transparent" IconOnly="true" Size="ButtonSize.Small"
+                                              IconStart="@(new Icons.Regular.Size16.ArrowClockwise())" Title="@($"Tentar de novo {item.Name}")"
+                                              OnClick="() => Uploads.RetryAsync(item)" />
+                            }
+                        </div>
+                        @if (item.State == UploadState.Uploading)
+                        {
+                            <FluentProgressBar Value="@((int)item.Percent)" Max="100" aria-label="@($"A enviar {item.Name}")" />
+                        }
+                        <span class="upload-status">@Status(item)</span>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+}
+
+@code {
+    private bool _collapsed;
+
+    private string Title => Uploads.ActiveCount > 0
+        ? $"A enviar {Texts.Count(Uploads.ActiveCount, "ficheiro", "ficheiros")}"
+        : Uploads.Items.Any(i => i.State == UploadState.Failed) ? "Alguns envios falharam" : "Envios concluídos";
+
+    protected override void OnInitialized() => Uploads.Changed += Refresh;
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    private static Icon Icon(UploadItem item) => item.State switch
+    {
+        UploadState.Done => new Icons.Regular.Size20.CheckmarkCircle(),
+        UploadState.Duplicate => new Icons.Regular.Size20.DocumentCopy(),
+        UploadState.Failed => new Icons.Regular.Size20.ErrorCircle(),
+        UploadState.Cancelled => new Icons.Regular.Size20.DismissCircle(),
+        _ => new Icons.Regular.Size20.ArrowUpload(),
+    };
+
+    private static string Status(UploadItem item) => item.State switch
+    {
+        UploadState.Waiting => "Em espera",
+        UploadState.Uploading => $"{item.Percent:0}% de {Texts.Size(item.Total)}",
+        UploadState.Done => "Enviada; a leitura começa em breve",
+        UploadState.Duplicate => "Já existe na biblioteca: guardada como duplicada",
+        _ => item.Error ?? "Falhou",
+    };
+
+    public void Dispose() => Uploads.Changed -= Refresh;
+}
