@@ -3,104 +3,56 @@
 [![CI](https://github.com/dotnetpy/odoo-invoice-intake/actions/workflows/ci.yml/badge.svg)](https://github.com/dotnetpy/odoo-invoice-intake/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-This is the public English edition of an automation project used in a real company to make it easier for the finance team to enter supplier invoices into Odoo. The finance team uploads PDFs or photos of invoices. The app reads them, checks them, and creates draft vendor bills in Odoo with the original attached. Anything it is unsure about waits for a person.
-
-- **What it does:** turns supplier invoices into draft vendor bills in Odoo. The site works like a file library, with folders, a details pane and a review screen beside the original document.
-- **Data pipeline:** uploads are stored and queued. A processor reads each invoice in layers, from a free QR code to AI services, then validates the result, catches duplicates and retries temporary failures later.
-- **Stack:** .NET 10, Blazor WebAssembly with Fluent UI, Azure Functions, Cosmos DB, Storage queues and blobs, Bicep and GitHub Actions. It is designed to fit Azure's free tiers.
-- **Human approval:** the app only creates drafts. A person reviews anything in doubt and posts the bills in Odoo.
-
-> The current tax rules and QR code reading target Portuguese invoices. Other countries or Odoo setups need customization; see [Adapting to other countries](#adapting-to-other-countries).
+Odoo Invoice Intake turns supplier invoices, uploaded as PDFs or photos, into draft vendor bills in Odoo. It comes from an automation used by the finance team of a real company. It reads each invoice, checks the tax data, catches duplicates and creates the draft with the original attached. The app only creates drafts: a person reviews anything in doubt and posts the bills in Odoo. The tax rules and QR code reading currently target Portuguese invoices ([adapting to other countries](#adapting-to-other-countries)).
 
 ## Problem and solution
 
-Entering supplier invoices by hand is slow and easy to get wrong. Someone reads each document, types the supplier's VAT number, the dates, the VAT lines and the totals, checks it was not entered before, and attaches the original. Invoices arrive as clean PDFs, scans and phone photos.
+Entering supplier invoices by hand is slow and easy to get wrong. Someone reads each document, types the supplier's VAT number, dates, VAT lines and totals, checks it was not entered before, and attaches the original. Invoices arrive as clean PDFs, scans and phone photos.
 
-Odoo Invoice Intake does the reading and checking. It reads what it can for free first, and asks AI services only for the fields still missing. It checks the result against the tax rules and the bills already in Odoo. Then it creates a draft vendor bill, or sends the invoice to review with a plain reason and a next step.
+This app does the reading and checking:
 
-The file library is inspired by OneDrive, which the finance team already knows, so the layout feels familiar. It is an independent design: it uses no Microsoft logos and is not affiliated with Microsoft.
+- **Upload** of PDFs and photos by button, camera or drag and drop.
+- **File library** with folders, search and a recycle bin.
+- **Layered reading:** the AT QR code first, then AI services only for the fields still missing.
+- **Validation and duplicate detection**, including the bills already in Odoo.
+- **Review** beside the original, with every correction recorded.
+- **Dashboard** of invoices and service usage, with CSV export.
+- **Sign-in** with Microsoft Entra External ID, multifactor authentication and two roles.
 
-## Screenshots
+[All features](docs/features.md)
 
-All screenshots come from a local run with synthetic suppliers, invoices and VAT numbers, and Odoo in dry-run mode.
+![Review of an invoice whose totals do not match, beside the original](docs/images/review.png)
 
-**Library**, with the invoices that need review and the details of the selected one:
-
-![Library with invoices that need review](docs/images/library.png)
-
-**Review** beside the original, with the source and confidence of each field:
-
-![Review of an invoice whose totals do not match](docs/images/review.png)
-
-**Dashboard** of a period by status, review reason and reading service:
-
-![Dashboard](docs/images/dashboard.png)
-
-**On a phone:**
-
-<img src="docs/images/library-mobile.png" alt="Library on a phone" width="260">
+*Review beside the original: each field shows where it was read and how confident the reading was.*
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    browser["Blazor WebAssembly site<br/>(Static Web Apps)"]
-    entra["Microsoft Entra External ID"]
-    subgraph functions["Azure Functions"]
-        api["HTTP API"]
-        processor["Queue processor"]
-    end
-    queue[["Storage queue"]]
-    blob[("Blob Storage<br/>originals")]
-    cosmos[("Cosmos DB<br/>invoice records")]
-    readers["Document Intelligence,<br/>Gemini, Groq"]
-    odoo["Odoo<br/>JSON-2 API"]
-
-    browser -- sign-in --> entra
-    browser -- "HTTPS, bearer token" --> api
-    api --> blob
-    api --> cosmos
-    api --> queue
-    queue --> processor
-    processor --> blob
-    processor --> cosmos
-    processor --> readers
-    processor --> odoo
+flowchart TD
+    upload["Upload<br/>(PDF or photo)"] --> blob[("Blob Storage<br/>original")]
+    blob --> cosmos[("Cosmos DB<br/>invoice record")]
+    cosmos --> queue[["Storage queue"]]
+    queue --> processor["Queue processor"]
+    processor --> layers["Reading layers<br/>AT QR code, then Document Intelligence,<br/>Gemini or Groq for missing fields"]
+    layers -- "service limited:<br/>retry later" --> queue
+    layers --> validation["Validation and<br/>duplicate checks"]
+    validation -- "valid, Live mode" --> draft["Draft vendor bill<br/>in Odoo"]
+    validation -- "same invoice as before" --> duplicate["Kept as a duplicate"]
+    validation -- "in doubt, or dry run" --> review["Review on the site"]
+    review -- "corrected" --> queue
 ```
 
-An upload is stored in Blob Storage, recorded in Cosmos DB and queued. The processor takes one message at a time and:
-
-1. reads the invoice through the reading layers;
-2. validates the result and checks for duplicates;
-3. in `Live` mode, creates the supplier if needed and the draft vendor bill, and attaches the original;
-4. otherwise, or when anything is in doubt, keeps the invoice in review with the reason shown on the site.
-
-## Features
-
-- **Upload** PDFs and photos (JPEG, PNG, WebP; HEIC is converted in the browser) by button, camera or drag and drop. The API checks the file's content, not its name, and accepts up to 20 MB.
-- **File library** with folders, Recent, Needs review, search, a recycle bin, multiple selection, keyboard navigation and a details pane.
-- **Layered reading:** the AT QR code first, then Azure AI Document Intelligence, Gemini or Groq, each asked only for the fields still missing or in doubt.
-- **Validation** of VAT numbers (check digit), dates, VAT rates and totals.
-- **Duplicate detection** by file hash, by supplier and document number, and by ATCUD, plus a lookup of the bills already in Odoo.
-- **Retries:** a rate-limited or unavailable service puts the invoice back in the queue with a growing delay. After too many failures, or too long a wait, it goes to review.
-- **Review** beside the original. Each correction is recorded with its author and time, and the invoice is checked again before the draft is created.
-- **Draft vendor bills in Odoo** through its JSON-2 API, creating the supplier when needed and attaching the original. A dry-run mode, the default, writes nothing.
-- **Dashboard** of invoices by status, review reason and who completed them, of the calls made to each reading service, with CSV export.
-- **Sign-in** with Microsoft Entra External ID, multifactor authentication and two roles, `Member` and `Admin`.
-- **Dark mode** by default, with a light theme one click away.
+The API and the processor are Azure Functions. The site is Blazor WebAssembly on Static Web Apps, and sign-in uses Microsoft Entra External ID. [Components and steps](docs/architecture.md)
 
 ## Design decisions
 
-- **Cheapest reliable source first.** The AT QR code is free and exact, so it is always read first. Document Intelligence and the AI services are asked only for the fields still missing, doubtful or in conflict. *Trade-off:* more orchestration code in exchange for fewer paid or rate-limited calls.
+- **Cheapest reliable source first.** The AT QR code is free and exact, so it is always read first. Paid or rate-limited services are asked only for the fields still missing, doubtful or in conflict. *Trade-off:* more orchestration code in exchange for fewer calls.
 - **Defer instead of wait.** When a service is rate-limited or out of quota, the invoice goes back to the queue with a retry time, keeping the readings already made. *Trade-off:* an invoice can take longer to finish, but no billable time is spent sleeping.
-- **One message at a time.** The queue trigger processes one invoice per instance, and the infrastructure caps the instances. *Trade-off:* low throughput, but calls to rate-limited services stay predictable.
 - **Odoo writes behind an allow-list.** One Odoo client makes every call, with a fixed set of read methods. Writes happen only in `Live` mode and only for suppliers, supplier tags, draft bills and their attachments. *Trade-off:* any new kind of write needs a code change.
-- **People post the bills.** The app creates drafts only, so nothing reaches the accounts without a person. *Trade-off:* someone still opens Odoo to post each draft.
 - **Domain logic without I/O.** `OdooInvoiceIntake.Core` holds the reading layers, validation, tax rules and workflow behind interfaces, with no Azure dependency. *Trade-off:* more interfaces and adapters, in exchange for logic that unit and property-based tests cover directly.
-- **Deny by default.** Every HTTP function is listed in an access policy with the role it needs, and tokens are checked for issuer, audience, scope and algorithm. *Trade-off:* a new endpoint is refused until it is added to the policy.
-- **No keys for Azure services.** The Function App reaches Cosmos DB, Storage and Document Intelligence with its managed identity, and deployments sign in with OIDC. *Trade-off:* local runs use the emulators or an Azure CLI sign-in instead.
 - **Free tiers by design.** Flex Consumption with no always-ready instances, Static Web Apps Free, a free-tier Cosmos DB account and Document Intelligence F0. A budget runbook stops the Function Apps once the budget is spent. *Trade-off:* that stop is not a hard cap, because cost data lags by hours.
-- **A static site.** The Blazor WebAssembly site is static files with a Content Security Policy, and its settings hold no secrets. *Trade-off:* the first visit downloads the .NET runtime, so it loads slower than a plain web page.
+
+[More decisions](docs/design-decisions.md)
 
 ## Tech stack
 
@@ -115,6 +67,22 @@ An upload is stored in Blob Storage, recorded in Cosmos DB and queued. The proce
 | Identity | Microsoft Entra External ID |
 | Infrastructure | Bicep, GitHub Actions with OIDC |
 | Testing | xUnit v3, bUnit, CsCheck |
+
+## More screenshots
+
+All screenshots come from a local run with synthetic suppliers, invoices and VAT numbers, and Odoo in dry-run mode. The file library is inspired by OneDrive, which the finance team already knows.
+
+**Library**, with the invoices that need review:
+
+![Library with invoices that need review](docs/images/library.png)
+
+**Dashboard** of a period by status, review reason and reading service:
+
+![Dashboard](docs/images/dashboard.png)
+
+**On a phone:**
+
+<img src="docs/images/library-mobile.png" alt="Library on a phone" width="260">
 
 ## Quick start
 
@@ -136,7 +104,7 @@ cd src/OdooInvoiceIntake.Functions && func start
 dotnet run --project src/OdooInvoiceIntake.Web
 ```
 
-Open `http://localhost:5080`. Gemini is on by default: give it a key, or set `Gemini__Enabled` to `false` so invoices without a QR code go to review. [Getting started](docs/getting-started.md) has the details.
+Open `http://localhost:5080`. Gemini is on by default: give it a key, or add `"Gemini__Enabled": "false"` under `Values` so invoices without a QR code go to review. [Getting started](docs/getting-started.md) has the details.
 
 ## Tests
 
@@ -163,7 +131,10 @@ Another country, or another Odoo chart of accounts, needs its own tax map at lea
 
 ## Documentation
 
-- [Getting started](docs/getting-started.md): local run in detail, optional services and project layout
+- [Getting started](docs/getting-started.md): local run in detail and optional services
+- [Features](docs/features.md): everything the app does, in detail
+- [Architecture](docs/architecture.md): Azure components, upload and processing steps, projects
+- [Design decisions](docs/design-decisions.md): the decisions not covered above
 - [Configuration](docs/configuration.md): settings, local authentication, uploads, quotas and CSV export
 - [Deployment and operations](docs/deployment.md): External ID, Bicep, GitHub OIDC
 - [Contributing](CONTRIBUTING.md): conventions, lock files and Git hooks
